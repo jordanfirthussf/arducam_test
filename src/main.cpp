@@ -1,120 +1,98 @@
 // Copyright 2021 Arducam Technology co., Ltd. All Rights Reserved.
 // License: MIT License (https://en.wikipedia.org/wiki/MIT_License)
 // Web: http://www.ArduCAM.com
-// This program is a demo of how to use the enhanced functions
-// It can  continue shooting and store it into the SD card  in JPEG format
-// The demo sketch will do the following tasks
-// 1. Set the camera to JPEG output mode.
-// 2. Capture a JPEG photo and buffer the image to FIFO
-// 3.Write the picture data to the SD card
-// 5.close the file
-#include "Arduino.h"
-
+// This program is a demo of how to use most of the functions
+// of the library with ArduCAM Spi camera, and can run on Arduino platform.
+// This demo was made for ArduCAM Spi Camera.
+// It needs to be used in combination with PC software.
+// It can test ArduCAM Spi Camerafunctions
 #include "Arducam_Mega.h"
 // #include "Platform.h"
-#include <SD.h>
-
-// #include "delay.h"
-// #ifndef __DELAY_H
-// #define __DELAY_H
-
-#include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
-#include "freertos/task.h"
-
-#define delayMs(ms) vTaskDelay((ms) / portTICK_PERIOD_MS)
-
-#define delayUs(us) usleep((us) /portTICK_PERIOD_MS/1000)
-
-// #endif
-
-
-#include "spi.h"
-
-#define arducamSpiBegin()        spiBegin()
-#define arducamSpiTransfer(val)  spiReadWriteByte(val) //  SPI communication sends a byte
-#define arducamSpiCsPinHigh(pin) spiCsHigh(pin)        // Set the CS pin of SPI to high level
-#define arducamSpiCsPinLow(pin)  spiCsLow(pin)         // Set the CS pin of SPI to low level
-#define arducamCsOutputMode(pin) spiCsOutputMode(pin)
-#define arducamDelayMs(val)      delayMs(val) //  Delay Ms
-#define arducamDelayUs(val)      delayUs(val) // Delay Us
-
-
-#define  BUFFER_SIZE  0xff
+#include "ArducamLink.h"
+#include <Arduino.h>
 
 const int CS = 12;
-const int SD_CS = 5;
-uint8_t count = 0;
-char name[10] = {0};
-uint8_t rtLength = 0;
-File outFile;
-uint8_t imageData = 0;
-uint8_t imageDataNext = 0;
-uint8_t headFlag = 0;
-unsigned int i = 0;
-uint8_t imageBuff[BUFFER_SIZE] = {0};
+Arducam_Mega myCAM(CS);
+ArducamLink myUart;
+uint8_t temp             = 0xff;
+uint8_t sendFlag         = TRUE;
+uint8_t commandBuff[20]  = {0};
+uint8_t commandLength    = 0;
+uint32_t readImageLength = 0;
+uint8_t jpegHeadFlag     = 0;
+uint8_t readBuffer(uint8_t* imagebuf, uint8_t length)
+{
+    if (imagebuf[0] == 0xff && imagebuf[1] == 0xd8) {
+        jpegHeadFlag    = 1;
+        readImageLength = 0;
+        myUart.arducamUartWrite(0xff);
+        myUart.arducamUartWrite(0xAA);
+        myUart.arducamUartWrite(0x01);
 
-Arducam_Mega myCAM( CS );
-uint8_t keyState = 0;
-uint8_t isCaptureFlag = 0;
-
-void setup() {
-    pinMode(SD_CS, OUTPUT);
-    Serial.begin(57600);
-    while(!SD.begin(SD_CS))
-    {
-        Serial.println(F("SD Card Error!"));
-        arducamDelayMs(1000);
+        myUart.arducamUartWrite((uint8_t)(myCAM.getTotalLength() & 0xff));
+        myUart.arducamUartWrite((uint8_t)((myCAM.getTotalLength() >> 8) & 0xff));
+        myUart.arducamUartWrite((uint8_t)((myCAM.getTotalLength() >> 16) & 0xff));
+        myUart.arducamUartWrite((uint8_t)((myCAM.getTotalLength() >> 24) & 0xff));
+        myUart.arducamUartWrite(((CAM_IMAGE_PIX_FMT_JPG & 0x0f) << 4) | 0x01);
     }
-    Serial.println(F("SD Card detected."));
-
-
-    myCAM.begin();
-
-    myCAM.takePicture(CAM_IMAGE_MODE_QVGA,CAM_IMAGE_PIX_FMT_JPG);
-
+    if (jpegHeadFlag == 1) {
+        readImageLength += length;
+        for (uint8_t i = 0; i < length; i++) {
+            myUart.arducamUartWrite(imagebuf[i]);
+        }
+    }
+    if (readImageLength == myCAM.getTotalLength()) {
+        jpegHeadFlag = 0;
+        myUart.arducamUartWrite(0xff);
+        myUart.arducamUartWrite(0xBB);
+    }
+    return sendFlag;
 }
 
-void loop() {
+void stop_preivew()
+{
+    readImageLength = 0;
+    jpegHeadFlag    = 0;
+    uint32_t len    = 9;
 
-    myCAM.takePicture(CAM_IMAGE_MODE_QVGA,CAM_IMAGE_PIX_FMT_JPG);
-    while (myCAM.getReceivedLength())
-    {
-        imageData = imageDataNext;
-        imageDataNext = myCAM.readByte();
-        if (headFlag == 1)
-        {
-            imageBuff[i++]=imageDataNext;
-            if (i >= BUFFER_SIZE)
-            {
-                outFile.write(imageBuff, i);
-                i = 0;
+    myUart.arducamUartWrite(0xff);
+    myUart.arducamUartWrite(0xBB);
+    myUart.arducamUartWrite(0xff);
+    myUart.arducamUartWrite(0xAA);
+    myUart.arducamUartWrite(0x06);
+    myUart.arducamUartWriteBuff((uint8_t*)&len, 4);
+    myUart.printf("streamoff");
+    myUart.arducamUartWrite(0xff);
+    myUart.arducamUartWrite(0xBB);
+}
+
+void setup()
+{
+    Serial.begin(57600);
+    myUart.arducamUartBegin(57600);
+    Serial.println("Hello esp32!");
+    myCAM.begin();
+    Serial.println("Mega start!");
+    myCAM.registerCallBack(readBuffer, 200, stop_preivew);
+}
+
+void loop()
+{
+    if (myUart.arducamUartAvailable()) {
+        temp = myUart.arducamUartRead();
+        delay(5);
+        if (temp == 0x55) {
+            while (myUart.arducamUartAvailable()) {
+                commandBuff[commandLength] = myUart.arducamUartRead();
+                if (commandBuff[commandLength] == 0xAA) {
+                    break;
+                }
+                commandLength++;
             }
-        }
-        if (imageData == 0xff && imageDataNext ==0xd8)
-        {
-            headFlag = 1;
-            sprintf(name,"%d.jpg",count);
-            count++;
-            outFile = SD.open(name,FILE_WRITE);
-            if (! outFile)
-            {
-                Serial.println(F("File open failed"));
-                while (1);
-            }
-            imageBuff[i++]=imageData;
-            imageBuff[i++]=imageDataNext;
-        }
-        if (imageData == 0xff && imageDataNext ==0xd9)
-        {
-            headFlag = 0;
-            outFile.write(imageBuff, i);
-            i = 0;
-            outFile.close();
-            Serial.println(F("Image save succeed"));
-            break;
+            myUart.arducamFlush();
+            myUart.uartCommandProcessing(&myCAM, commandBuff);
+            commandLength = 0;
         }
     }
-    arducamDelayMs(5000);
-
+    myCAM.captureThread();
 }
